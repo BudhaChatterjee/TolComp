@@ -1,5 +1,4 @@
-
-This code creates feature plots of Tcell markers.
+This code creates feature plots of T cell markers.
 
 Load packages.
 ```{r message=FALSE}

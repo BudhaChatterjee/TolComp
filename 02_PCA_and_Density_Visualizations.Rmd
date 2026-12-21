@@ -1,4 +1,4 @@
-This code creates a PCA plot by condition, a PCA plot by mouse, and density visualization graphs by condition
+This code creates a PCA plot by condition, a PCA plot by mouse, and density visualization graphs by conditions.
 
 Load packages.
 ```{r message=FALSE}
@@ -14,41 +14,15 @@ Tcell.data <- readRDS('data/Tcell.data.rds')
 ```
 
 
-Find average gene expression by condition and return it as a table
-
+Find average gene expression by condition.
 For all cell data:
 ```{r}
 Tcell.data@assays$RNA <- NormalizeData(Tcell.data@assays$RNA)
 Tcell.data_bulk <- AverageExpression(Tcell.data, return.seurat = TRUE, group.by = "duration_location", assays = "RNA")
 ```
 
-Make the general, by duration_location, PCA and plot it via ggplot2:
-
-```{r}
-DefaultAssay(Tcell.data_bulk) <- "RNA"
-Tcell.data_bulk <- FindVariableFeatures(Tcell.data_bulk)
-Tcell.data_bulk <- ScaleData(Tcell.data_bulk)
-Tcell.data_bulk <- RunPCA(Tcell.data_bulk, seed.use = 42, npcs = 4)
-
-# Extract PCA embeddings
-pca_df <- as.data.frame(Embeddings(Tcell.data_bulk, reduction = "pca"))
-pca_df$group <- rownames(pca_df)
-
-library(ggplot2)
-ggplot(pca_df, aes(x = PC_1, y = PC_2, label = group)) +
-  geom_point() +
-  geom_text_repel() + 
-  theme_minimal() +
-  theme(
-    panel.grid = element_blank(),                     # remove all grid lines
-    axis.line = element_line(color = "black", size = 1),  # thick black axis lines
-    axis.ticks = element_line(color = "black", size = 0.8), # axis ticks
-  )
-  labs(title = "PCA of Pseudo-bulked T Cell Data")
-```
-
-Make a PCA plot with data from SCT breaking the data down by mouse
-
+Make a PCA plot with data from SCT breaking the data down by mouse.
+Carry out PCA and prepare the data through assigning the metadata for plotting.
 ```{r}
 vivo_Tcell.data <- subset(Tcell.data, subset = location == "vivo")
 Tcell.data_mouse <- AverageExpression(vivo_Tcell.data, return.seurat = TRUE, group.by = "sampleBC", assays = "SCT")
@@ -69,25 +43,26 @@ pca_coords <- Embeddings(Tcell.data_mouse, "pca") %>%
   tibble::rownames_to_column("sampleBC")
 
 # Load hashtags to conditions spreadsheet
-setwd('C:/Users/NLab/Documents/Michelle_Radov/RNA_Project')
-conditions.data <- read.csv('/Users/NLab/Documents/Michelle_Radov/RNA_Project/Cell_Data/conditions_to_hashtags.csv', header=TRUE, stringsAsFactors = FALSE)
+conditions.data <- read.csv('./conditions_to_hashtags.csv', header=TRUE, stringsAsFactors = FALSE)
 
 # Merge with condition metadata
 pca_coords_annotated <- left_join(pca_coords, conditions.data, by = "sampleBC")
 
-# Combine duration, location, and timePoint into one column to later base colors off of
+# Combine duration, location, and timePoint into one column 
 pca_coords_annotated$duration_location_timePoint <- paste(
   pca_coords_annotated$duration, pca_coords_annotated$location, 
   pca_coords_annotated$timePoint, sep = "_")
+```
 
-# Plot
+Plot.
+```{r}
 ggplot(pca_coords_annotated, aes(x = PC_1, y = PC_2, color = duration_location_timePoint, shape = duration_location_timePoint,  fill  = duration_location_timePoint)) +
   geom_point(size = 7) +
   theme_minimal() +
   theme(
-    panel.grid = element_blank(),                     # remove all grid lines
-    axis.line = element_line(color = "black", size = 1),  # thick black axis lines
-    axis.ticks = element_line(color = "black", size = 0.8), # axis ticks
+    panel.grid = element_blank(),                     
+    axis.line = element_line(color = "black", size = 1),  
+    axis.ticks = element_line(color = "black", size = 0.8), 
   ) + 
   labs(
     title = "PCA of Average Gene Expression by Mouse (SCT)",
@@ -96,28 +71,65 @@ ggplot(pca_coords_annotated, aes(x = PC_1, y = PC_2, color = duration_location_t
     color = "Cell Treatment",
     shape = "Duration"
   ) +
-  # Color code the points by naive/acute/chronic and change shape of point on plot by vivo/vitro
   scale_color_manual(values = c(
     "acute_vivo_d6"    = "#a865ff", "acute_vivo_d15"  = "#42007e",  "chronic_vivo_d6" = "#fe78ac", "chronic_vivo_d15"= "#fe0866",
-    "naïve_vivo_na"   = "#4D4D4D")) +
+    "naive_vivo_na"   = "#4D4D4D")) +
   scale_fill_manual(values = c(
     "acute_vivo_d6"    = "#a865ff", "acute_vivo_d15"  = "#42007e", "chronic_vivo_d6" = "#fe78ac", "chronic_vivo_d15"= "#fe0866",
-    "naïve_vivo_na"   = "#4D4D4D")) +
+    "naive_vivo_na"   = "#4D4D4D")) +
   scale_shape_manual(values = c(
-    "acute_vivo_d6"    = 15, "acute_vivo_d15"  = 17, "chronic_vivo_d6" = 18, "chronic_vivo_d15"= 19, "naïve_vivo_na"   = 25))
+    "acute_vivo_d6"    = 15, "acute_vivo_d15"  = 17, "chronic_vivo_d6" = 18, "chronic_vivo_d15"= 19, "naive_vivo_na"   = 25))
 ```
 
-Density visualizations
-
+Assign the time point metadata to the Seurat object.
 ```{r}
-# Extract UMAP coordinates from the Tcell.data
-umap_df <- as.data.frame(Embeddings(Tcell.data, reduction = "umap"))
+when_done <- vector(mode = "character", length =  ncol(Tcell.data@assays$RNA@counts))
 
-# Rename for clarity
+count <- as.integer(1)
+for (i in Tcell.data@meta.data$sampleBC)
+{
+row_index <- as.integer(which(conditions.data$sampleBC == i))
+
+when <- as.character(conditions.data$timePoint[[row_index]])
+when_done[count] <- when
+
+count <- count ++ 1
+}
+
+Tcell.data@meta.data$timePoint <- when_done
+
+Tcell.data@meta.data$duration_location_timePoint <- paste(Tcell.data$duration, Tcell.data$location, Tcell.data$timePoint, sep = "_")
+```
+
+Density visualizations.
+```{r}
+vivo_Tcell.data <- subset(Tcell.data, subset = location == "vivo")
+# Extract UMAP coordinates from the Tcell.data
+umap_df <- as.data.frame(Embeddings(vivo_Tcell.data, reduction = "umap"))
+
+# Rename the columns
 colnames(umap_df)[1:2] <- c("UMAP_1", "UMAP_2")
 
+ggplot(umap_df, aes(x = UMAP_1, y = UMAP_2)) +
+  geom_density_2d_filled(contour_var = "ndensity", adjust = 0.5) +
+  #facet_wrap(vars(duration_location_timePoint)) +
+  theme_minimal(base_size = 14) +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.background = element_blank(),
+    axis.line = element_line(colour = "black")
+  ) +  
+  labs(
+    title = "UMAP Density by Duration and Location",
+    fill = "Density Level"
+  )
+```
+
+Plot the conditions separately now.
+```{r}
 # Add grouping variable
-umap_df$duration_location_timePoint <- Tcell.data@meta.data$duration_location_timePoint
+umap_df$duration_location_timePoint <- vivo_Tcell.data@meta.data$duration_location_timePoint
 
 # Set Factor Levels
 umap_df$duration_location_timePoint <- factor(umap_df$duration_location_timePoint, levels = c("chronic_vivo_d6", "chronic_vivo_d15", "acute_vivo_d6", "acute_vivo_d15", "naïve_vivo_na", "chronic_vitro_na", "acute_vitro_na"))
@@ -136,148 +148,4 @@ ggplot(umap_df, aes(x = UMAP_1, y = UMAP_2)) +
     title = "UMAP Density by Duration and Location",
     fill = "Density Level"
   )
-```
-
-
-PCA by mouse with all cells, including in vitro:
-```{r}
-# Use all T cells (vivo + vitro)
-Tcell.data_mouse <- AverageExpression(
-  Tcell.data,
-  return.seurat = TRUE,
-  group.by = "sampleBC",
-  assays = "SCT"
-)
-
-DefaultAssay(Tcell.data_mouse) <- "SCT"
-
-# Identify variable features
-Tcell.data_mouse <- FindVariableFeatures(Tcell.data_mouse)
-
-# Scale the data
-Tcell.data_mouse <- ScaleData(Tcell.data_mouse)
-
-# Run PCA
-Tcell.data_mouse <- RunPCA(
-  Tcell.data_mouse,
-  seed.use = 42,
-  npcs = 10
-)
-
-# Extract PCA coordinates
-pca_coords <- Embeddings(Tcell.data_mouse, "pca") %>%
-  as.data.frame() %>%
-  tibble::rownames_to_column("sampleBC")
-
-# Load hashtags to conditions spreadsheet
-setwd("C:/Users/NLab/Documents/Michelle_Radov/RNA_Project")
-
-conditions.data <- read.csv(
-  "Cell_Data/conditions_to_hashtags.csv",
-  header = TRUE,
-  stringsAsFactors = FALSE
-)
-
-# Merge with condition metadata
-pca_coords_annotated <- left_join(
-  pca_coords,
-  conditions.data,
-  by = "sampleBC"
-)
-
-# Combine duration, location, and timePoint
-pca_coords_annotated$duration_location_timePoint <- paste(
-  pca_coords_annotated$duration,
-  pca_coords_annotated$location,
-  pca_coords_annotated$timePoint,
-  sep = "_"
-)
-
-# Plot
-ggplot(
-  pca_coords_annotated,
-  aes(
-    x = PC_1,
-    y = PC_2,
-    color = duration_location_timePoint,
-    shape = duration_location_timePoint,
-    fill = duration_location_timePoint
-  )
-) +
-  geom_point(size = 7) +
-  theme_minimal() +
-  theme(
-    panel.grid = element_blank(),
-    axis.line = element_line(color = "black", linewidth = 1),
-    axis.ticks = element_line(color = "black", linewidth = 0.8)
-  ) +
-  labs(
-    title = "PCA of Average Gene Expression by Mouse (SCT)",
-    x = "PC1",
-    y = "PC2",
-    color = "Cell Treatment",
-    shape = "Cell Treatment",
-    fill = "Cell Treatment"
-  ) +
-  scale_color_manual(
-    values = c(
-      "acute_vivo_d6"     = "#a865ff",
-      "acute_vivo_d15"    = "#42007e",
-      "chronic_vivo_d6"   = "#fe78ac",
-      "chronic_vivo_d15"  = "#fe0866",
-      "naïve_vivo_na"     = "#4D4D4D",
-      "chronic_vitro_na"  = "blue",
-      "acute_vitro_na"    = "green"
-    )
-  ) +
-  scale_fill_manual(
-    values = c(
-      "acute_vivo_d6"     = "#a865ff",
-      "acute_vivo_d15"    = "#42007e",
-      "chronic_vivo_d6"   = "#fe78ac",
-      "chronic_vivo_d15"  = "#fe0866",
-      "naïve_vivo_na"     = "#4D4D4D",
-      "chronic_vitro_na"  = "blue",
-      "acute_vitro_na"    = "green"
-    )
-  ) +
-  scale_shape_manual(
-    values = c(
-      "acute_vivo_d6"     = 15,
-      "acute_vivo_d15"    = 17,
-      "chronic_vivo_d6"   = 18,
-      "chronic_vivo_d15"  = 19,
-      "naïve_vivo_na"     = 25,
-      "chronic_vitro_na"  = 16,
-      "acute_vitro_na"    = 16
-    )
-  )
-```
-
-
-PCA by duration_location_timepoint with all cells, including in vitro:
-```{r}
-Tcell.data@assays$RNA <- NormalizeData(Tcell.data@assays$RNA)
-Tcell.data_bulk <- AverageExpression(Tcell.data, return.seurat = TRUE, group.by = "duration_location_timePoint", assays = "RNA")
-
-DefaultAssay(Tcell.data_bulk) <- "RNA"
-Tcell.data_bulk <- FindVariableFeatures(Tcell.data_bulk)
-Tcell.data_bulk <- ScaleData(Tcell.data_bulk)
-Tcell.data_bulk <- RunPCA(Tcell.data_bulk, seed.use = 42, npcs = 4)
-
-# Extract PCA embeddings
-pca_df <- as.data.frame(Embeddings(Tcell.data_bulk, reduction = "pca"))
-pca_df$group <- rownames(pca_df)
-
-library(ggplot2)
-ggplot(pca_df, aes(x = PC_1, y = PC_2, label = group)) +
-  geom_point() +
-  geom_text_repel() + 
-  theme_minimal() +
-  theme(
-    panel.grid = element_blank(),                     # remove all grid lines
-    axis.line = element_line(color = "black", size = 1),  # thick black axis lines
-    axis.ticks = element_line(color = "black", size = 0.8), # axis ticks
-  )
-  labs(title = "PCA of Pseudo-bulked T Cell Data")
 ```

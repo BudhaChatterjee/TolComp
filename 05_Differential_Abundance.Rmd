@@ -1,19 +1,6 @@
----
-title: "Differential_Abundance"
-output: html_document
-date: "2025-07-28"
+This markdown creates bar graphs showing differential abundance of the treatment types by cluster.
 
-This code creates bar graphs showing differential abundanc of the treatment types by cluster
----
-
-```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = TRUE)
-```
-
-Open libraries,
-Set the directory,
-Load the data
-
+Load packages.
 ```{r}
 library(Seurat)
 library(dplyr)
@@ -21,20 +8,38 @@ library(ggplot2)
 library(tidyr)
 library(ggdendro)
 library(patchwork)
-setwd('C:/Users/NLab/Documents/Michelle_Radov/RNA_Project')
-Tcell.data <- readRDS('/Users/NLab/Documents/Michelle_Radov/RNA_Project/Cell_Data/Tcell.data.rds')
+```
+
+Load data.
+```{r}
+Tcell.data <- readRDS('data/Tcell.data.rds')
 Tcell.data@assays$RNA <- NormalizeData(Tcell.data@assays$RNA)
+```
 
+Assign the time point metadata to the Seurat object.
+```{r}
+# Load hashtags to conditions spreadsheet
+conditions.data <- read.csv('./conditions_to_hashtags.csv', header=TRUE, stringsAsFactors = FALSE)
 
-setwd('C:/Users/NLab/Documents/Michelle_Radov/RNA_Project')
-acute_vivo_Tcell.data <- readRDS('/Users/NLab/Documents/Michelle_Radov/RNA_Project/Cell_Data/acute_vivo_Tcell.data.rds')
-acute_vivo_Tcell.data@assays$RNA <- NormalizeData(acute_vivo_Tcell.data@assays$RNA)
-chronic_vivo_Tcell.data <- readRDS('/Users/NLab/Documents/Michelle_Radov/RNA_Project/Cell_Data/chronic_vivo_Tcell.data.rds')
-chronic_vivo_Tcell.data@assays$RNA <- NormalizeData(chronic_vivo_Tcell.data@assays$RNA)
+when_done <- vector(mode = "character", length =  ncol(Tcell.data@assays$RNA@counts))
+
+count <- as.integer(1)
+for (i in Tcell.data@meta.data$sampleBC)
+{
+row_index <- as.integer(which(conditions.data$sampleBC == i))
+
+when <- as.character(conditions.data$timePoint[[row_index]])
+when_done[count] <- when
+
+count <- count ++ 1
+}
+
+Tcell.data@meta.data$timePoint <- when_done
+
+Tcell.data@meta.data$duration_location_timePoint <- paste(Tcell.data$duration, Tcell.data$location, Tcell.data$timePoint, sep = "_")
 ```
 
 Make a bar graph of cluster vs numbers of chronic/acute
-
 ```{r}
 cluster_condition_counts <- Tcell.data@meta.data[!(Tcell.data@meta.data$duration_location_timePoint %in% 
                                         c("naïve_vivo_na", "chronic_vitro_na", "acute_vitro_na")), ]
@@ -55,7 +60,6 @@ ggplot(cluster_condition_counts, aes(x = as.factor(seurat_clusters), y = cell_co
 ```
 
 Make a bar graph of cluster vs percents of chronic/acute
-
 ```{r}
 wanted_cells <- rownames(Tcell.data@meta.data)[
   !(Tcell.data@meta.data$duration_location_timePoint %in% 
@@ -83,7 +87,6 @@ ggplot(cluster_condition_counts, aes(x = as.factor(seurat_clusters), y = percent
 ```
 
 Make a graph comparing the percentages of each cell type in each cluster by day
-
 ```{r}
 # Extract metadata
 tcell_metadata <- Tcell.data@meta.data
@@ -155,45 +158,19 @@ counts_cluster_norm <- counts %>%
   ) %>%
   ungroup()
 
-ggplot(counts_cluster_norm,
-       aes(x = as.factor(seurat_clusters),
-           y = cluster_normalized_percentage,
-           fill = duration_location_timePoint)) +
-  geom_bar(
-    stat = "identity",
-    width = 0.7
-  ) +
-  labs(
-    title = "Condition Composition Within Each Cluster",
-    x = "Cluster",
-    y = "Percentage of Cluster Representation",
-    fill = "Condition"
-  ) +
-  scale_fill_manual(
-    values = c(
-      "acute_vivo_d6" = "#a865ff",
-      "acute_vivo_d15" = "#42007e",
-      "chronic_vivo_d6" = "#fe78ac",
-      "chronic_vivo_d15" = "#fe0866"
-    ),
-    breaks = c(
-      "acute_vivo_d6",
-      "acute_vivo_d15",
-      "chronic_vivo_d6",
-      "chronic_vivo_d15"
-    ),
-    drop = FALSE
-  ) +
-  scale_y_continuous(
-    limits = c(0, 100),
-    expand = expansion(mult = c(0, 0))
-  ) +
+ggplot(counts_cluster_norm, aes(x = as.factor(seurat_clusters),
+           y = cluster_normalized_percentage, fill = duration_location_timePoint)) +
+  geom_bar(stat = "identity", width = 0.7) +
+  labs(title = "Condition Composition Within Each Cluster",
+    x = "Cluster", y = "Percentage of Cluster Representation", fill = "Condition") +
+  scale_fill_manual(values = c("acute_vivo_d6" = "#a865ff", "acute_vivo_d15" = "#42007e",
+      "chronic_vivo_d6" = "#fe78ac", "chronic_vivo_d15" = "#fe0866"),
+    breaks = c("acute_vivo_d6", "acute_vivo_d15", "chronic_vivo_d6", "chronic_vivo_d15"), drop = FALSE) +
+  scale_y_continuous(limits = c(0, 100), expand = expansion(mult = c(0, 0))) +
   theme_minimal() +
-  theme(
-    panel.grid = element_blank(),
+  theme(panel.grid = element_blank(),
     axis.line = element_line(color = "black", size = 1),
     axis.ticks = element_line(color = "black", size = 0.8),
-    axis.text.x = element_text(angle = 45, hjust = 1)
-  )
+    axis.text.x = element_text(angle = 45, hjust = 1))
 ```
 

@@ -17,7 +17,6 @@ Tcell.data@assays$RNA <- NormalizeData(Tcell.data@assays$RNA)
 ```
 
 Make a function that will produce signature dot plots
-
 ```{r}
 generate_sig_dotplot <- function(markers, seurat_obj, obj_name)
 {
@@ -86,8 +85,7 @@ generate_sig_dotplot <- function(markers, seurat_obj, obj_name)
 }
 ```
 
-Set the markers to be used
-
+Set the markers to be used.
 ```{r}
 All_Markers <- c( "Nkg7", "Icos", "Irf4", "Tigit", "Ifng", "Tnf", "Gzmb", "Prf1",
                   "Ctla4", "Il2ra", "Tnfrsf4", "Pdcd1", "Cd28", "Ccr7", "Sell", "Tcf7", "Lef1", "Cd27",
@@ -99,12 +97,7 @@ All_Markers <- c( "Nkg7", "Icos", "Irf4", "Tigit", "Ifng", "Tnf", "Gzmb", "Prf1"
                  )
 ```
 
-Make the signature dot plot for Tcell.data
-```{r}
-generate_sig_dotplot(All_Markers, Tcell.data, "Tcell") 
-```
-
-Make the signature dot plot for vivo_Tcell.data
+Make the signature dot plot for in vivo T cells.
 ```{r}
 vivo_Tcell.data <- subset(Tcell.data, subset = location == "vivo")
 generate_sig_dotplot(All_Markers, vivo_Tcell.data, "vivo") 
