@@ -16,5 +16,5 @@ _site/
 _book/
 # editors
 .vscode/
-# data (keep large/raw out of git)
-data/*
+# data 
+data/Tcell.data.rds
