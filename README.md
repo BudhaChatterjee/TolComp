@@ -27,10 +27,10 @@ This markdown generates the stacked bar diagrams of differential abundance analy
 #### 008_RAS_GSEA.Rmd:
 
 ### 009_Velocity_analysis.ipynb: 
-This python notebook carries out the velocity analysis. It reads the loom files kept in the directory data. These files are zipped - unzip them and keep them in the directory Extracted before running this notebook.  
+This python notebook carries out the velocity analysis. It reads the loom files kept in the directory data. These files are zipped - unzip them and keep them in the directory Extracted before running this notebook. It generates the velocity analysis related figures in the paper (Figure 5).   
 
 #### 010_Polyclonal_Repertoire.Rmd:
-Run this code to regenerate the figures related to signatures of adaptive tolerance in polyclonal CD4 T cell dataset. It loads the polyclonal CD4 data, calculates the tolerance signature in it (main text figure 8B), it explores the gene expression signature in the clusters of this polyclonal data (main text figure 8C). It further generates the feature plots and the correlation analysis for 16 different genes (main text figure 8D, E, supplementary figure 10).
+Run this markdown to regenerate the figures related to signatures of adaptive tolerance in polyclonal CD4 T cell dataset. It loads the polyclonal CD4 data, calculates the tolerance signature in it (main text figure 8B), it explores the gene expression signature in the clusters of this polyclonal data (main text figure 8C). It further generates the feature plots and the correlation analysis for 16 different genes (main text figure 8D, E, supplementary figure 10).
 
 
 
