@@ -43,7 +43,7 @@ pca_coords <- Embeddings(Tcell.data_mouse, "pca") %>%
   tibble::rownames_to_column("sampleBC")
 
 # Load hashtags to conditions spreadsheet
-conditions.data <- read.csv('./conditions_to_hashtags.csv', header=TRUE, stringsAsFactors = FALSE)
+conditions.data <- read.csv('data/conditions_to_hashtags.csv', header=TRUE, stringsAsFactors = FALSE)
 
 # Merge with condition metadata
 pca_coords_annotated <- left_join(pca_coords, conditions.data, by = "sampleBC")

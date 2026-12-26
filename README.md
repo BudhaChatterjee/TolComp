@@ -19,19 +19,19 @@ This markdown generates the dot plot of gene expression for the numeric clusters
 Use this markdown to carryout the differential gene expression analysis. It pseudo-bulks the whole data, carries out DESeq analysis and generates the volcano plots (main text figure 3D). It also generates waffle plots of differential expression at the cluster level (main text figure 4D) and several cluster-level volcano plots (main text figures 4E, F and supplementary figure 8).
 
 #### 005_Differential_Abundance.Rmd: 
-This markdown generates the stacked bar diagrams of differential abundance analysis (main text figure 4C, S7B).
+This markdown carries out the differential abundance analysis and generates the visualization (main text figure 4C, S7B).
 
 #### 006_Differential_Expression_Naive.Rmd:
 Run this markdown for the comparison of the acute and chronic timepoints with naive. This comparison used Seurat's Findamarkers function for evaluation of the differential expression. It compares all 4 scenarios (A6, A15, C6, C15) with naive cells and generates the waffle plots.
 
 #### 007_RAS_GSEA.Rmd:
-Carries out gene set enrichment analysis of the fold change, comparing the Tol-polyfx cells (cluster 4) with naive cells (cluster 7) using the Hallmark KRAS signaling geneset.
+Carries out the gene set enrichment analysis of the ranked fold changes, comparing the Tol-polyfx cells (cluster 4) with naive cells (cluster 7) using the Hallmark KRAS signaling geneset.
 
 #### 008_Velocity_analysis.ipynb: 
-This python notebook carries out the velocity analysis. It reads the loom files kept in the directory data. These files are zipped - unzip them and keep them in the directory Extracted before running this notebook. It generates the velocity analysis related figures in the paper (Figure 5).   
+This python notebook carries out the velocity analysis. It reads the loom files kept in the directory data. These files are zipped - unzip them and keep them in the directory data/loom_files/Extracted before running this notebook. It generates the velocity analysis related figures in the paper (Figure 5).   
 
 #### 009_Polyclonal_Repertoire.Rmd:
-Run this markdown to regenerate the figures related to signatures of adaptive tolerance in polyclonal CD4 T cell dataset. It loads the polyclonal CD4 data, calculates the tolerance signature in it (main text figure 8B), it explores the gene expression signature in the clusters of this polyclonal data (main text figure 8C). It further generates the feature plots and the correlation analysis for 16 different genes (main text figure 8D, E, supplementary figure 10).
+Run this markdown to regenerate the figures related to signatures of adaptive tolerance in polyclonal CD4 T cell dataset. It loads the polyclonal CD4 data, calculates the tolerance signature in it (main text figure 8B), and then it explores the gene expression signature in the clusters of this polyclonal data (main text figure 8C). It further generates the feature plots and the correlation analysis for 16 different genes (main text figure 8D, E, supplementary figure 10).
 
 
 

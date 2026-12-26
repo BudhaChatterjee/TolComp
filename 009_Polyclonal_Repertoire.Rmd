@@ -1,7 +1,3 @@
----
-title: "Polyclonal Repertoire"
-output: github_document
----
 This markdown is for searching the signature of adaptive tolerance in polyclonal CD4 T cells.
 
 Load packages.
