@@ -1,32 +1,45 @@
----
-title: "Differential_Expression_Naive"
-output: html_document
-date: "2025-07-09"
----
 
-```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = TRUE)
-```
 
-Open libraries,
-Set the directory,
-Load the data
-
-```{r}
+Load packages.
+```{r message=FALSE}
 library(Seurat)
 library(DESeq2)
 library(dplyr)
 library(ggplot2)
 library(tidyr)
-library(ggdendro)
 library(patchwork)
 library(apeglm)
 library(ggrepel)
-library(tibble)
 library(openxlsx)
-setwd('C:/Users/NLab/Documents/Michelle_Radov/RNA_Project')
-Tcell.data <- readRDS('/Users/NLab/Documents/Michelle_Radov/RNA_Project/Cell_Data/Tcell.data.rds')
+```
+
+Load data.
+```{r}
+Tcell.data <- readRDS('data/Tcell.data.rds')
 Tcell.data@assays$RNA <- NormalizeData(Tcell.data@assays$RNA)
+```
+
+Assign the time point metadata to the Seurat object.
+```{r}
+# Load hashtags to conditions spreadsheet
+conditions.data <- read.csv('data/conditions_to_hashtags.csv', header=TRUE, stringsAsFactors = FALSE)
+
+when_done <- vector(mode = "character", length =  ncol(Tcell.data@assays$RNA@counts))
+
+count <- as.integer(1)
+for (i in Tcell.data@meta.data$sampleBC)
+{
+row_index <- as.integer(which(conditions.data$sampleBC == i))
+
+when <- as.character(conditions.data$timePoint[[row_index]])
+when_done[count] <- when
+
+count <- count ++ 1
+}
+
+Tcell.data@meta.data$timePoint <- when_done
+
+Tcell.data@meta.data$duration_location_timePoint <- paste(Tcell.data$duration, Tcell.data$location, Tcell.data$timePoint, sep = "_")
 ```
 
 DE analysis: naive d6 vs acute d6
@@ -372,42 +385,4 @@ naive_wp <- ggplot(waffle_df, aes(Xcoor, Ycoor, size = count)) +
   )
 
 print(naive_wp)
-```
-
-Save all genes and information used in the waffle plot to an excel spreadsheet
-```{r}
-# Function to extract DE genes for a given comparison
-extract_significant_genes <- function(de_list, comparison_label) {
-  bind_rows(lapply(names(de_list), function(cluster_name) {
-    df <- de_list[[cluster_name]]
-    if (is.null(df) || nrow(df) == 0) return(NULL)
-    
-    df %>%
-      rownames_to_column("gene") %>%
-      mutate(
-        comparison = comparison_label,
-        # Extract numeric cluster only (e.g., from "acute_cluster_3" to "3")
-        cluster = as.numeric(gsub(".*_(\\d+)$", "\\1", cluster_name)),
-        direction = ifelse(avg_log2FC > 0, "up", "down")
-      ) %>%
-      select(comparison, cluster, gene, direction, avg_log2FC, p_val, p_val_adj)
-  }))
-}
-
-# Combine all into one data frame
-waffle_genes_df <- bind_rows(
-  extract_significant_genes(filtered_results_a6, "a6"),
-  extract_significant_genes(filtered_results_a15, "a15"),
-  extract_significant_genes(filtered_results_c6, "c6"),
-  extract_significant_genes(filtered_results_c15, "c15")
-)
-
-# Optional: Sort by comparison, cluster, direction, and effect size
-waffle_genes_df <- waffle_genes_df %>%
-  arrange(comparison, cluster, direction, desc(abs(avg_log2FC)))
-
-# Save to Excel
-setwd('C:/Users/NLab/Documents/Michelle_Radov/RNA_Project/Cell_Data')
-write.xlsx(waffle_genes_df, file = "DE_genes_vs_naive.xlsx", row.names = FALSE)
-
 ```

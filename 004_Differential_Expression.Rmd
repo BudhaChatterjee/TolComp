@@ -7,12 +7,12 @@ library(DESeq2)
 library(dplyr)
 library(ggplot2)
 library(tidyr)
-library(ggdendro)
 library(patchwork)
 library(apeglm)
 library(ggrepel)
 library(openxlsx)
 ```
+
 Load data.
 ```{r}
 Tcell.data <- readRDS('data/Tcell.data.rds')
@@ -41,12 +41,221 @@ Tcell.data@meta.data$timePoint <- when_done
 Tcell.data@meta.data$duration_location_timePoint <- paste(Tcell.data$duration, Tcell.data$location, Tcell.data$timePoint, sep = "_")
 ```
 
-Aggregate pseudobulk.
-```{r}
-Tcell.data_aggregate <- AggregateExpression(Tcell.data, return.seurat = TRUE, assay = "RNA", 
-                                            group.by = c('seurat_clusters', 'sampleBC', 'duration_location',
-                                                         'duration_location_timePoint', 'duration'))
+Aggregate overall pseudo-bulk.
 
+```{r}
+Tcell.data.aggregate <- AggregateExpression(Tcell.data, return.seurat = TRUE, assay = "RNA", 
+                                            group.by = c('sampleBC',
+                                                         'duration_location_timePoint'))
+```
+
+Trim genes using SCT assay
+
+```{r}
+# Extract genes from SCT assay before aggregation
+genes_SCT <- rownames(GetAssayData(Tcell.data, assay = "SCT"))
+
+# Get counts from the RNA assay in the aggregated object
+counts_RNA <- GetAssayData(Tcell.data.aggregate, assay = "RNA", slot = "counts")
+
+# Filter the aggregated counts to only genes found in SCT
+counts_RNA <- counts_RNA[rownames(counts_RNA) %in% genes_SCT, ]
+
+# Subset the aggregated Seurat object to only include those genes
+Tcell.data.aggregate <- subset(Tcell.data.aggregate, features = rownames(counts_RNA))
+
+rm(genes_SCT, counts_RNA)
+```
+
+DESeq analysis: acute d6 vs chronic d6
+
+```{r}
+Idents(Tcell.data.aggregate) <- "duration_location_timePoint" 
+DefaultAssay(Tcell.data.aggregate) <- "RNA"
+
+baseline <- "acute-vivo-d6"
+experimental<- "chronic-vivo-d6"
+  
+  baseline_cells <- colnames(Tcell.data.aggregate)[Tcell.data.aggregate$duration_location_timePoint[colnames(Tcell.data.aggregate)] == baseline]
+  experimental_cells <- colnames(Tcell.data.aggregate)[Tcell.data.aggregate$duration_location_timePoint[colnames(Tcell.data.aggregate)] == experimental]
+  cells_to_use <- c(baseline_cells, experimental_cells)
+  
+  group.info <- data.frame(row.names = cells_to_use)
+  group.info[baseline_cells, "group"] <- "baseline"
+  group.info[experimental_cells, "group"] <- "experimental"
+  group.info$group <- factor(group.info$group)
+  group.info$cellID <- rownames(group.info)
+  
+  count.data <- GetAssayData(Tcell.data.aggregate, slot = "counts")[, cells_to_use]
+  
+  dds <- DESeqDataSetFromMatrix(countData = count.data,
+                                colData = group.info,
+                                design = ~ group)
+  dds <- DESeq(dds, fitType = "local", quiet = TRUE)
+  res_BH <- results(dds, pAdjustMethod = "BH")  #  Benjamini-Hochberg (FDR control)
+  resLFC <- lfcShrink(dds, coef = resultsNames(dds)[2], type = "apeglm", quiet = TRUE) # shrink fold changes
+  
+  res_df <- data.frame(
+    genes = rownames(res_BH),
+    baseMean = res_BH$baseMean,
+    log2FoldChange = res_BH$log2FoldChange,
+    LFC_shrunk = resLFC$log2FoldChange,
+    pvalue = res_BH$pvalue,
+    padj = res_BH$padj)
+  
+  res_df
+  
+  rm(res_BH, resLFC, dds, count.data, group.info)
+
+
+filtered_results_list <- res_df %>%
+  filter(padj < 0.05, abs(log2FoldChange) > 0.5849625)
+
+
+#Volcano plot
+# Annotate significance and -log10(padj)
+res_df <- res_df %>%
+  mutate(sig = case_when(
+    padj < 0.05 & log2FoldChange > 0.5849625 ~ "Upregulated",
+    padj < 0.05 & log2FoldChange < -0.5849625 ~ "Downregulated",
+    TRUE ~ "Not Significant"
+  )) %>%
+  mutate(log10_padj = -log10(padj))
+
+# Select genes to annotate
+up_genes <- res_df %>% filter(sig == "Upregulated") %>% arrange(desc(log2FoldChange)) %>% head(8)
+down_genes <- res_df %>% filter(sig == "Downregulated") %>% arrange(log2FoldChange) %>% head(8)
+top_genes <- res_df %>% arrange(padj) %>% head(8)
+label_genes <- unique(rbind(up_genes, down_genes, top_genes))
+
+# Plot
+ggplot(res_df, aes(x = log2FoldChange, y = log10_padj, color = sig)) +
+  geom_point(alpha = 0.7, size = 1.5) +
+  scale_color_manual(values = c("Upregulated" = "blue", 
+                                "Downregulated" = "firebrick", 
+                                "Not Significant" = "gray70")) +
+  geom_vline(xintercept = c(-0.5849625, 0.5849625), linetype = "dashed", color = "black") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
+  theme_minimal() + 
+  theme(panel.grid = element_blank()) +
+  labs(
+    title = "Volcano Plot - Bulked A6 vs C6",
+    x = "Log2 Fold Change",
+    y = "-Log10 Adjusted p-value",
+    color = "Regulation") +
+  geom_text_repel(data = label_genes,
+                  aes(x = log2FoldChange, y = log10_padj, label = genes),
+                  box.padding = 0.5,
+                  show.legend = FALSE,
+                  max.overlaps = Inf,
+                  color = "black")
+
+#Save to XLSX a spreadsheet of the significantly changed genes. A column for gene name, log2FC, padj, and comparison
+# Collect all significant genes across clusters
+signif_genes_df <- mutate(
+  select(filtered_results_list, gene = genes, log2FoldChange, padj), 
+  comparison = "Pseudobulked_a6_vs_c6")
+
+# Save to XLSX
+write.xlsx(signif_genes_df, file = "Pseudobulked_a6_vs_c6.xlsx", row.names = FALSE)
+```
+
+DESeq analysis: acute d15 vs chronic d15
+
+```{r}
+Idents(Tcell.data.aggregate) <- "duration_location_timePoint" 
+DefaultAssay(Tcell.data.aggregate) <- "RNA"
+
+baseline <- "acute-vivo-d15"
+experimental<- "chronic-vivo-d15"
+  
+  baseline_cells <- colnames(Tcell.data.aggregate)[Tcell.data.aggregate$duration_location_timePoint[colnames(Tcell.data.aggregate)] == baseline]
+  experimental_cells <- colnames(Tcell.data.aggregate)[Tcell.data.aggregate$duration_location_timePoint[colnames(Tcell.data.aggregate)] == experimental]
+  cells_to_use <- c(baseline_cells, experimental_cells)
+  
+  group.info <- data.frame(row.names = cells_to_use)
+  group.info[baseline_cells, "group"] <- "baseline"
+  group.info[experimental_cells, "group"] <- "experimental"
+  group.info$group <- factor(group.info$group)
+  group.info$cellID <- rownames(group.info)
+  
+  count.data <- GetAssayData(Tcell.data.aggregate, slot = "counts")[, cells_to_use]
+  
+  dds <- DESeqDataSetFromMatrix(countData = count.data,
+                                colData = group.info,
+                                design = ~ group)
+  dds <- DESeq(dds, fitType = "local", quiet = TRUE)
+  res_BH <- results(dds, pAdjustMethod = "BH")  #  Benjamini-Hochberg (FDR control)
+  resLFC <- lfcShrink(dds, coef = resultsNames(dds)[2], type = "apeglm", quiet = TRUE) # shrink fold changes
+  
+  res_df <- data.frame(
+    genes = rownames(res_BH),
+    baseMean = res_BH$baseMean,
+    log2FoldChange = res_BH$log2FoldChange,
+    LFC_shrunk = resLFC$log2FoldChange,
+    pvalue = res_BH$pvalue,
+    padj = res_BH$padj)
+  
+  res_df
+  
+  rm(res_BH, resLFC, dds, count.data, group.info)
+
+
+filtered_results_list <- res_df %>%
+  filter(padj < 0.05, abs(log2FoldChange) > 0.5849625)
+
+
+#Volcano plot
+# Annotate significance and -log10(padj)
+res_df <- res_df %>%
+  mutate(sig = case_when(
+    padj < 0.05 & log2FoldChange > 0.5849625 ~ "Upregulated",
+    padj < 0.05 & log2FoldChange < -0.5849625 ~ "Downregulated",
+    TRUE ~ "Not Significant"
+  )) %>%
+  mutate(log10_padj = -log10(padj))
+
+# Select genes to annotate
+up_genes <- res_df %>% filter(sig == "Upregulated") %>% arrange(desc(log2FoldChange)) %>% head(8)
+down_genes <- res_df %>% filter(sig == "Downregulated") %>% arrange(log2FoldChange) %>% head(8)
+top_genes <- res_df %>% arrange(padj) %>% head(8)
+label_genes <- unique(rbind(up_genes, down_genes, top_genes))
+
+# Plot
+ggplot(res_df, aes(x = log2FoldChange, y = log10_padj, color = sig)) +
+  geom_point(alpha = 0.7, size = 1.5) +
+  scale_color_manual(values = c("Upregulated" = "blue", 
+                                "Downregulated" = "firebrick", 
+                                "Not Significant" = "gray70")) +
+  geom_vline(xintercept = c(-0.5849625, 0.5849625), linetype = "dashed", color = "black") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
+  theme_minimal() + 
+  theme(panel.grid = element_blank()) +
+  labs(
+    title = "Volcano Plot - Bulked A15 vs C15",
+    x = "Log2 Fold Change",
+    y = "-Log10 Adjusted p-value",
+    color = "Regulation") +
+  geom_text_repel(data = label_genes,
+                  aes(x = log2FoldChange, y = log10_padj, label = genes),
+                  box.padding = 0.5,
+                  show.legend = FALSE,
+                  max.overlaps = Inf,
+                  color = "black")
+
+#Save to XLSX a spreadsheet of the significantly changed genes. A column for gene name, log2FC, padj, and comparison
+# Collect all significant genes across clusters
+signif_genes_df <- mutate(
+  select(filtered_results_list, gene = genes, log2FoldChange, padj), 
+  comparison = "Pseudobulked_a15_vs_c15")
+
+# Save to XLSX
+write.xlsx(signif_genes_df, file = "Pseudobulked_a15_vs_c15.xlsx", row.names = FALSE)
+```
+
+
+Aggregate pseudobulk at cluster level.
+```{r}
 Tcell.data_aggregate <- AggregateExpression(Tcell.data, return.seurat = TRUE, assay = "RNA", 
                                             group.by = c('seurat_clusters', 'sampleBC',
                                                          'duration_location_timePoint'))
@@ -125,10 +334,7 @@ for(clust in clusters)
   
   rm(res_BH, resLFC, dds, count.data, group.info)
   
-  message(paste("Completed DE for cluster", clust))
 }
-
-# Visualize results in a bar graph: av. log2fc vs cluster
 
 # Step 1: Summarize DE results
 filtered_results_list <- list()
@@ -151,71 +357,6 @@ avg_lfc_df <- lapply(names(results_list), function(clust)
     count_down = nrow(down_genes))
   }
   ) %>% bind_rows()
-
-# Step 2: Reshape for plotting
-plot_df <- avg_lfc_df %>%
-  pivot_longer(cols = c(avg_log2FC_up, avg_log2FC_down),
-               names_to = "Direction",
-               values_to = "avg_log2FC") %>%
-  mutate(
-    Direction = ifelse(Direction == "avg_log2FC_up", "Upregulated", "Downregulated"),
-    count = ifelse(Direction == "Upregulated", count_up, count_down)
-  )
-
-# Step 3: Plot
-plot_df$Direction <- factor(plot_df$Direction, levels = c("Upregulated", "Downregulated"))
-ggplot(plot_df, aes(x = cluster, y = avg_log2FC, fill = Direction)) +
-  geom_bar(stat = "identity", position = "identity") +
-  geom_text(aes(label = count, vjust = ifelse(avg_log2FC > 0, -0.5, 1.5)),
-            size = 3.5) +
-  scale_fill_manual(values = c("Upregulated" = "#1b9e77", "Downregulated" = "#d95f02")) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  theme_minimal() +
-  labs(title = "Average Significant log2 Fold Change per Cluster (a6 vs c6)",
-       x = "Cluster",
-       y = "Average log2FC (Significant Genes)",
-       fill = "Regulation")
-
-# Visualize results in a bar graph: num. of genes vs cluster
-
-# Step 1: Summarize DE results
-avg_lfc_df <- lapply(names(results_list), function(clust) {
-  res <- results_list[[clust]]
-  res_filtered <- res %>% filter(!is.na(padj) & padj < 0.05)
-
-  up_genes <- res_filtered %>% filter(log2FoldChange > 0.584962501)
-  down_genes <- res_filtered %>% filter(log2FoldChange < -0.584962501)
-
-  data.frame(
-    cluster = clust,
-    Direction = c("Upregulated", "Downregulated"),
-    count = c(nrow(up_genes), nrow(down_genes)),
-    avg_log2FC = c(
-      if (nrow(up_genes) > 0) mean(up_genes$log2FoldChange) else NA,
-      if (nrow(down_genes) > 0) mean(down_genes$log2FoldChange) else NA
-    ))}) %>% bind_rows()
-
-# Step 2: Sign counts by direction
-avg_lfc_df$count_signed <- ifelse(avg_lfc_df$Direction == "Upregulated", 
-                                  avg_lfc_df$count, 
-                                  -avg_lfc_df$count)
-
-# Step 3: Plot
-avg_lfc_df$Direction <- factor(avg_lfc_df$Direction, levels = c("Upregulated", "Downregulated"))
-ggplot(avg_lfc_df, aes(x = cluster, y = count_signed, fill = Direction)) +
-  geom_bar(stat = "identity") +
-  geom_text(
-    aes(label = ifelse(!is.na(avg_log2FC), round(avg_log2FC, 2), ""),
-        vjust = ifelse(count_signed > 0, -0.5, 1.5)),
-    size = 3.5) +
-  scale_fill_manual(values = c("Upregulated" = "#1b9e77", "Downregulated" = "#d95f02")) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  theme_minimal() +
-  labs(
-    title = "Number of Significant DE Genes per Cluster (a6 vs c6)",
-    x = "Cluster",
-    y = "Significant Def. Exp. Gene Count (Negative = Downregulated)",
-    fill = "Direction")
 
 #Waffle Plot:
 
@@ -331,6 +472,83 @@ fig <- ggplot(waffle_df_a6_c6, aes(x = Xcoor, y = Ycoor, fill = avg_log2FC)) +
 
 print(fig)
 ```
+Volcano plot for cluster 8
+
+```{r}
+res_df <- results_list[["g8"]] %>%
+  filter(!is.na(padj)) %>%
+  mutate(
+    log10_padj = -log10(padj),
+    sig = case_when(
+      padj < 0.05 & log2FoldChange > 0.5  ~ "Upregulated",
+      padj < 0.05 & log2FoldChange < -0.5 ~ "Downregulated",
+      TRUE                                ~ "Not Significant"
+    )
+  )
+
+res_df$sig <- factor(res_df$sig, levels = c("Upregulated", "Not Significant", "Downregulated"))
+ggplot(res_df, aes(x = log2FoldChange, y = log10_padj, color = sig)) +
+  geom_point(alpha = 0.7) +
+  scale_color_manual(values = c("Upregulated" = "blue", 
+                                "Downregulated" = "firebrick", 
+                                "Not Significant" = "gray70")) +
+  geom_vline(xintercept = c(-0.5, 0.5), linetype = "dashed", color = "black") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
+  theme_minimal() + theme(panel.grid = element_blank()) +
+  labs(
+    title = "Volcano Plot - Cluster 8",
+    x = "Log2 Fold Change",
+    y = "-Log10 Adjusted p-value",
+    color = "Regulation") +
+  geom_text_repel(data = unique(rbind(
+    head(res_df[res_df$sig == "Upregulated", ][order(-res_df$log2FoldChange[res_df$sig == "Upregulated"]), ], 8),
+    head(res_df[res_df$sig == "Downregulated", ][order(res_df$log2FoldChange[res_df$sig == "Downregulated"]), ], 8),
+    head(res_df[order(res_df$padj), ], 10))),
+    aes(x = log2FoldChange, y = log10_padj, label = genes),
+    box.padding = 0.7,
+    show.legend = FALSE,
+    max.overlaps = Inf,
+    force = 2,
+    color = "black")
+```
+Volcano plot for cluster 9
+
+```{r}
+res_df <- results_list[["g9"]] %>%
+  filter(!is.na(padj)) %>%
+  mutate(
+    log10_padj = -log10(padj),
+    sig = case_when(
+      padj < 0.05 & log2FoldChange > 0.5  ~ "Upregulated",
+      padj < 0.05 & log2FoldChange < -0.5 ~ "Downregulated",
+      TRUE                                ~ "Not Significant"
+    )
+  )
+
+res_df$sig <- factor(res_df$sig, levels = c("Upregulated", "Not Significant", "Downregulated"))
+ggplot(res_df, aes(x = log2FoldChange, y = log10_padj, color = sig)) +
+  geom_point(alpha = 0.7) +
+  scale_color_manual(values = c("Upregulated" = "blue", 
+                                "Downregulated" = "firebrick", 
+                                "Not Significant" = "gray70")) +
+  geom_vline(xintercept = c(-0.5, 0.5), linetype = "dashed", color = "black") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
+  theme_minimal() + theme(panel.grid = element_blank()) +
+  labs(
+    title = "Volcano Plot - Cluster 9",
+    x = "Log2 Fold Change",
+    y = "-Log10 Adjusted p-value",
+    color = "Regulation") +
+  geom_text_repel(data = unique(rbind(
+    head(res_df[res_df$sig == "Upregulated", ][order(-res_df$log2FoldChange[res_df$sig == "Upregulated"]), ], 8),
+    head(res_df[res_df$sig == "Downregulated", ][order(res_df$log2FoldChange[res_df$sig == "Downregulated"]), ], 8),
+    head(res_df[order(res_df$padj), ], 9))),
+    aes(x = log2FoldChange, y = log10_padj, label = genes),
+    box.padding = 0.5,
+    show.legend = FALSE,
+    max.overlaps = Inf,
+    color = "black")
+```
 
 DESeq analysis: acute d15 vs chronic d15
 
@@ -391,8 +609,6 @@ for(clust in clusters)
   message(paste("Completed DE for cluster", clust))
 }
 
-# Visualize results in a bar graph: av. log2fc vs cluster
-
 # Step 1: Summarize DE results
 filtered_results_list <- list()
 avg_lfc_df <- lapply(names(results_list), function(clust) 
@@ -415,70 +631,6 @@ avg_lfc_df <- lapply(names(results_list), function(clust)
   }
   ) %>% bind_rows()
 
-# Step 2: Reshape for plotting
-plot_df <- avg_lfc_df %>%
-  pivot_longer(cols = c(avg_log2FC_up, avg_log2FC_down),
-               names_to = "Direction",
-               values_to = "avg_log2FC") %>%
-  mutate(
-    Direction = ifelse(Direction == "avg_log2FC_up", "Upregulated", "Downregulated"),
-    count = ifelse(Direction == "Upregulated", count_up, count_down)
-  )
-
-# Step 3: Plot
-plot_df$Direction <- factor(plot_df$Direction, levels = c("Upregulated", "Downregulated"))
-ggplot(plot_df, aes(x = cluster, y = avg_log2FC, fill = Direction)) +
-  geom_bar(stat = "identity", position = "identity") +
-  geom_text(aes(label = count, vjust = ifelse(avg_log2FC > 0, -0.5, 1.5)),
-            size = 3.5) +
-  scale_fill_manual(values = c("Upregulated" = "#1b9e77", "Downregulated" = "#d95f02")) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  theme_minimal() +
-  labs(title = "Average Significant log2 Fold Change per Cluster (a15 vs c15)",
-       x = "Cluster",
-       y = "Average log2FC (Significant Genes)",
-       fill = "Regulation")
-
-# Visualize results in a bar graph: num. of genes vs cluster
-
-# Step 1: Summarize DE results
-avg_lfc_df <- lapply(names(results_list), function(clust) {
-  res <- results_list[[clust]]
-  res_filtered <- res %>% filter(!is.na(padj) & padj < 0.05)
-
-  up_genes <- res_filtered %>% filter(log2FoldChange > 0.584962501)
-  down_genes <- res_filtered %>% filter(log2FoldChange < -0.584962501)
-
-  data.frame(
-    cluster = clust,
-    Direction = c("Upregulated", "Downregulated"),
-    count = c(nrow(up_genes), nrow(down_genes)),
-    avg_log2FC = c(
-      if (nrow(up_genes) > 0) mean(up_genes$log2FoldChange) else NA,
-      if (nrow(down_genes) > 0) mean(down_genes$log2FoldChange) else NA
-    ))}) %>% bind_rows()
-
-# Step 2: Sign counts by direction
-avg_lfc_df$count_signed <- ifelse(avg_lfc_df$Direction == "Upregulated", 
-                                  avg_lfc_df$count, 
-                                  -avg_lfc_df$count)
-
-# Step 3: Plot
-avg_lfc_df$Direction <- factor(avg_lfc_df$Direction, levels = c("Upregulated", "Downregulated"))
-ggplot(avg_lfc_df, aes(x = cluster, y = count_signed, fill = Direction)) +
-  geom_bar(stat = "identity") +
-  geom_text(
-    aes(label = ifelse(!is.na(avg_log2FC), round(avg_log2FC, 2), ""),
-        vjust = ifelse(count_signed > 0, -0.5, 1.5)),
-    size = 3.5) +
-  scale_fill_manual(values = c("Upregulated" = "#1b9e77", "Downregulated" = "#d95f02")) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  theme_minimal() +
-  labs(
-    title = "Number of Significant DE Genes per Cluster (a15 vs c15)",
-    x = "Cluster",
-    y = "Significant Def. Exp. Gene Count (Negative = Downregulated)",
-    fill = "Direction")
 
 #Waffle Plot:
 
@@ -595,6 +747,84 @@ fig <- ggplot(waffle_df_a15_c15, aes(x = Xcoor, y = Ycoor, fill = avg_log2FC)) +
 print(fig)
 ```
 
+Volcano plot for cluster 12
+
+```{r}
+res_df <- results_list[["g12"]] %>%
+  filter(!is.na(padj)) %>%
+  mutate(
+    log10_padj = -log10(padj),
+    sig = case_when(
+      padj < 0.05 & log2FoldChange > 0.5  ~ "Upregulated",
+      padj < 0.05 & log2FoldChange < -0.5 ~ "Downregulated",
+      TRUE                                ~ "Not Significant"
+    )
+  )
+
+res_df$sig <- factor(res_df$sig, levels = c("Upregulated", "Not Significant", "Downregulated"))
+ggplot(res_df, aes(x = log2FoldChange, y = log10_padj, color = sig)) +
+  geom_point(alpha = 0.7) +
+  scale_color_manual(values = c("Upregulated" = "blue", 
+                                "Downregulated" = "firebrick", 
+                                "Not Significant" = "gray70")) +
+  geom_vline(xintercept = c(-0.5, 0.5), linetype = "dashed", color = "black") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
+  theme_minimal() + theme(panel.grid = element_blank()) +
+  labs(
+    title = "Volcano Plot - Cluster 12",
+    x = "Log2 Fold Change",
+    y = "-Log10 Adjusted p-value",
+    color = "Regulation") +
+  geom_text_repel(data = unique(rbind(
+    head(res_df[res_df$sig == "Upregulated", ][order(-res_df$log2FoldChange[res_df$sig == "Upregulated"]), ], 8),
+    head(res_df[res_df$sig == "Downregulated", ][order(res_df$log2FoldChange[res_df$sig == "Downregulated"]), ], 8),
+    head(res_df[order(res_df$padj), ], 9))),
+    aes(x = log2FoldChange, y = log10_padj, label = genes),
+    box.padding = 0.5,
+    show.legend = FALSE,
+    max.overlaps = Inf,
+    color = "black")
+```
+Volcano plot for cluster 6
+
+```{r}
+res_df <- results_list[["g6"]] %>%
+  filter(!is.na(padj)) %>%
+  mutate(
+    log10_padj = -log10(padj),
+    sig = case_when(
+      padj < 0.05 & log2FoldChange > 0.5  ~ "Upregulated",
+      padj < 0.05 & log2FoldChange < -0.5 ~ "Downregulated",
+      TRUE                                ~ "Not Significant"
+    )
+  )
+
+res_df$sig <- factor(res_df$sig, levels = c("Upregulated", "Not Significant", "Downregulated"))
+ggplot(res_df, aes(x = log2FoldChange, y = log10_padj, color = sig)) +
+  geom_point(alpha = 0.7) +
+  scale_color_manual(values = c("Upregulated" = "blue", 
+                                "Downregulated" = "firebrick", 
+                                "Not Significant" = "gray70")) +
+  geom_vline(xintercept = c(-0.5, 0.5), linetype = "dashed", color = "black") +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
+  theme_minimal() + theme(panel.grid = element_blank()) +
+  labs(
+    title = "Volcano Plot - Cluster 6",
+    x = "Log2 Fold Change",
+    y = "-Log10 Adjusted p-value",
+    color = "Regulation") +
+  geom_text_repel(data = unique(rbind(
+    head(res_df[res_df$sig == "Upregulated", ][order(-res_df$log2FoldChange[res_df$sig == "Upregulated"]), ], 8),
+    head(res_df[res_df$sig == "Downregulated", ][order(res_df$log2FoldChange[res_df$sig == "Downregulated"]), ], 8),
+    head(res_df[order(res_df$padj), ], 10))),
+    aes(x = log2FoldChange, y = log10_padj, label = genes),
+    box.padding = 0.7,
+    show.legend = FALSE,
+    max.overlaps = Inf,
+    force = 2,
+    color = "black")
+```
+
 DESeq analysis: acute d6 vs acute d15
 
 ```{r}
@@ -654,8 +884,6 @@ for(clust in clusters)
   message(paste("Completed DE for cluster", clust))
 }
 
-# Visualize results in a bar graph: av. log2fc vs cluster
-
 # Step 1: Summarize DE results
 filtered_results_list <- list()
 avg_lfc_df <- lapply(names(results_list), function(clust) 
@@ -677,71 +905,6 @@ avg_lfc_df <- lapply(names(results_list), function(clust)
     count_down = nrow(down_genes))
   }
   ) %>% bind_rows()
-
-# Step 2: Reshape for plotting
-plot_df <- avg_lfc_df %>%
-  pivot_longer(cols = c(avg_log2FC_up, avg_log2FC_down),
-               names_to = "Direction",
-               values_to = "avg_log2FC") %>%
-  mutate(
-    Direction = ifelse(Direction == "avg_log2FC_up", "Upregulated", "Downregulated"),
-    count = ifelse(Direction == "Upregulated", count_up, count_down)
-  )
-
-# Step 3: Plot
-plot_df$Direction <- factor(plot_df$Direction, levels = c("Upregulated", "Downregulated"))
-ggplot(plot_df, aes(x = cluster, y = avg_log2FC, fill = Direction)) +
-  geom_bar(stat = "identity", position = "identity") +
-  geom_text(aes(label = count, vjust = ifelse(avg_log2FC > 0, -0.5, 1.5)),
-            size = 3.5) +
-  scale_fill_manual(values = c("Upregulated" = "#1b9e77", "Downregulated" = "#d95f02")) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  theme_minimal() +
-  labs(title = "Average Significant log2 Fold Change per Cluster (a6 vs a15)",
-       x = "Cluster",
-       y = "Average log2FC (Significant Genes)",
-       fill = "Regulation")
-
-# Visualize results in a bar graph: num. of genes vs cluster
-
-# Step 1: Summarize DE results
-avg_lfc_df <- lapply(names(results_list), function(clust) {
-  res <- results_list[[clust]]
-  res_filtered <- res %>% filter(!is.na(padj) & padj < 0.05)
-
-  up_genes <- res_filtered %>% filter(log2FoldChange > 0.584962501)
-  down_genes <- res_filtered %>% filter(log2FoldChange < -0.584962501)
-
-  data.frame(
-    cluster = clust,
-    Direction = c("Upregulated", "Downregulated"),
-    count = c(nrow(up_genes), nrow(down_genes)),
-    avg_log2FC = c(
-      if (nrow(up_genes) > 0) mean(up_genes$log2FoldChange) else NA,
-      if (nrow(down_genes) > 0) mean(down_genes$log2FoldChange) else NA
-    ))}) %>% bind_rows()
-
-# Step 2: Sign counts by direction
-avg_lfc_df$count_signed <- ifelse(avg_lfc_df$Direction == "Upregulated", 
-                                  avg_lfc_df$count, 
-                                  -avg_lfc_df$count)
-
-# Step 3: Plot
-avg_lfc_df$Direction <- factor(avg_lfc_df$Direction, levels = c("Upregulated", "Downregulated"))
-ggplot(avg_lfc_df, aes(x = cluster, y = count_signed, fill = Direction)) +
-  geom_bar(stat = "identity") +
-  geom_text(
-    aes(label = ifelse(!is.na(avg_log2FC), round(avg_log2FC, 2), ""),
-        vjust = ifelse(count_signed > 0, -0.5, 1.5)),
-    size = 3.5) +
-  scale_fill_manual(values = c("Upregulated" = "#1b9e77", "Downregulated" = "#d95f02")) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  theme_minimal() +
-  labs(
-    title = "Number of Significant DE Genes per Cluster (a6 vs a15)",
-    x = "Cluster",
-    y = "Significant Def. Exp. Gene Count (Negative = Downregulated)",
-    fill = "Direction")
 
 #Waffle Plot:
 
@@ -917,8 +1080,6 @@ for(clust in clusters)
   message(paste("Completed DE for cluster", clust))
 }
 
-# Visualize results in a bar graph: av. log2fc vs cluster
-
 # Step 1: Summarize DE results
 filtered_results_list <- list()
 avg_lfc_df <- lapply(names(results_list), function(clust) 
@@ -940,71 +1101,6 @@ avg_lfc_df <- lapply(names(results_list), function(clust)
     count_down = nrow(down_genes))
   }
   ) %>% bind_rows()
-
-# Step 2: Reshape for plotting
-plot_df <- avg_lfc_df %>%
-  pivot_longer(cols = c(avg_log2FC_up, avg_log2FC_down),
-               names_to = "Direction",
-               values_to = "avg_log2FC") %>%
-  mutate(
-    Direction = ifelse(Direction == "avg_log2FC_up", "Upregulated", "Downregulated"),
-    count = ifelse(Direction == "Upregulated", count_up, count_down)
-  )
-
-# Step 3: Plot
-plot_df$Direction <- factor(plot_df$Direction, levels = c("Upregulated", "Downregulated"))
-ggplot(plot_df, aes(x = cluster, y = avg_log2FC, fill = Direction)) +
-  geom_bar(stat = "identity", position = "identity") +
-  geom_text(aes(label = count, vjust = ifelse(avg_log2FC > 0, -0.5, 1.5)),
-            size = 3.5) +
-  scale_fill_manual(values = c("Upregulated" = "#1b9e77", "Downregulated" = "#d95f02")) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  theme_minimal() +
-  labs(title = "Average Significant log2 Fold Change per Cluster (c6 vs c15)",
-       x = "Cluster",
-       y = "Average log2FC (Significant Genes)",
-       fill = "Regulation")
-
-# Visualize results in a bar graph: num. of genes vs cluster
-
-# Step 1: Summarize DE results
-avg_lfc_df <- lapply(names(results_list), function(clust) {
-  res <- results_list[[clust]]
-  res_filtered <- res %>% filter(!is.na(padj) & padj < 0.05)
-
-  up_genes <- res_filtered %>% filter(log2FoldChange > 0.584962501)
-  down_genes <- res_filtered %>% filter(log2FoldChange < -0.584962501)
-
-  data.frame(
-    cluster = clust,
-    Direction = c("Upregulated", "Downregulated"),
-    count = c(nrow(up_genes), nrow(down_genes)),
-    avg_log2FC = c(
-      if (nrow(up_genes) > 0) mean(up_genes$log2FoldChange) else NA,
-      if (nrow(down_genes) > 0) mean(down_genes$log2FoldChange) else NA
-    ))}) %>% bind_rows()
-
-# Step 2: Sign counts by direction
-avg_lfc_df$count_signed <- ifelse(avg_lfc_df$Direction == "Upregulated", 
-                                  avg_lfc_df$count, 
-                                  -avg_lfc_df$count)
-
-# Step 3: Plot
-avg_lfc_df$Direction <- factor(avg_lfc_df$Direction, levels = c("Upregulated", "Downregulated"))
-ggplot(avg_lfc_df, aes(x = cluster, y = count_signed, fill = Direction)) +
-  geom_bar(stat = "identity") +
-  geom_text(
-    aes(label = ifelse(!is.na(avg_log2FC), round(avg_log2FC, 2), ""),
-        vjust = ifelse(count_signed > 0, -0.5, 1.5)),
-    size = 3.5) +
-  scale_fill_manual(values = c("Upregulated" = "#1b9e77", "Downregulated" = "#d95f02")) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  theme_minimal() +
-  labs(
-    title = "Number of Significant DE Genes per Cluster (c6 vs c15)",
-    x = "Cluster",
-    y = "Significant Def. Exp. Gene Count (Negative = Downregulated)",
-    fill = "Direction")
 
 #Waffle Plot:
 
@@ -1121,164 +1217,6 @@ fig <- ggplot(waffle_df_c6_c15, aes(x = Xcoor, y = Ycoor, fill = avg_log2FC)) +
 print(fig)
 ```
 
-Volcano plot for cluster 12
-
-```{r}
-res_df <- results_list[["g12"]] %>%
-  filter(!is.na(padj)) %>%
-  mutate(
-    log10_padj = -log10(padj),
-    sig = case_when(
-      padj < 0.05 & log2FoldChange > 0.5  ~ "Upregulated",
-      padj < 0.05 & log2FoldChange < -0.5 ~ "Downregulated",
-      TRUE                                ~ "Not Significant"
-    )
-  )
-
-res_df$sig <- factor(res_df$sig, levels = c("Upregulated", "Not Significant", "Downregulated"))
-ggplot(res_df, aes(x = log2FoldChange, y = log10_padj, color = sig)) +
-  geom_point(alpha = 0.7) +
-  scale_color_manual(values = c("Upregulated" = "blue", 
-                                "Downregulated" = "firebrick", 
-                                "Not Significant" = "gray70")) +
-  geom_vline(xintercept = c(-0.5, 0.5), linetype = "dashed", color = "black") +
-  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
-  theme_minimal() + theme(panel.grid = element_blank()) +
-  labs(
-    title = "Volcano Plot - Cluster 12",
-    x = "Log2 Fold Change",
-    y = "-Log10 Adjusted p-value",
-    color = "Regulation") +
-  geom_text_repel(data = unique(rbind(
-    head(res_df[res_df$sig == "Upregulated", ][order(-res_df$log2FoldChange[res_df$sig == "Upregulated"]), ], 8),
-    head(res_df[res_df$sig == "Downregulated", ][order(res_df$log2FoldChange[res_df$sig == "Downregulated"]), ], 8),
-    head(res_df[order(res_df$padj), ], 9))),
-    aes(x = log2FoldChange, y = log10_padj, label = genes),
-    box.padding = 0.5,
-    show.legend = FALSE,
-    max.overlaps = Inf,
-    color = "black")
-```
-
-Volcano plot for cluster 8
-
-```{r}
-res_df <- results_list[["g8"]] %>%
-  filter(!is.na(padj)) %>%
-  mutate(
-    log10_padj = -log10(padj),
-    sig = case_when(
-      padj < 0.05 & log2FoldChange > 0.5  ~ "Upregulated",
-      padj < 0.05 & log2FoldChange < -0.5 ~ "Downregulated",
-      TRUE                                ~ "Not Significant"
-    )
-  )
-
-res_df$sig <- factor(res_df$sig, levels = c("Upregulated", "Not Significant", "Downregulated"))
-ggplot(res_df, aes(x = log2FoldChange, y = log10_padj, color = sig)) +
-  geom_point(alpha = 0.7) +
-  scale_color_manual(values = c("Upregulated" = "blue", 
-                                "Downregulated" = "firebrick", 
-                                "Not Significant" = "gray70")) +
-  geom_vline(xintercept = c(-0.5, 0.5), linetype = "dashed", color = "black") +
-  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
-  theme_minimal() + theme(panel.grid = element_blank()) +
-  labs(
-    title = "Volcano Plot - Cluster 8",
-    x = "Log2 Fold Change",
-    y = "-Log10 Adjusted p-value",
-    color = "Regulation") +
-  geom_text_repel(data = unique(rbind(
-    head(res_df[res_df$sig == "Upregulated", ][order(-res_df$log2FoldChange[res_df$sig == "Upregulated"]), ], 8),
-    head(res_df[res_df$sig == "Downregulated", ][order(res_df$log2FoldChange[res_df$sig == "Downregulated"]), ], 8),
-    head(res_df[order(res_df$padj), ], 10))),
-    aes(x = log2FoldChange, y = log10_padj, label = genes),
-    box.padding = 0.7,
-    show.legend = FALSE,
-    max.overlaps = Inf,
-    force = 2,
-    color = "black")
-```
-
-Volcano plot for cluster 6
-
-```{r}
-res_df <- results_list[["g6"]] %>%
-  filter(!is.na(padj)) %>%
-  mutate(
-    log10_padj = -log10(padj),
-    sig = case_when(
-      padj < 0.05 & log2FoldChange > 0.5  ~ "Upregulated",
-      padj < 0.05 & log2FoldChange < -0.5 ~ "Downregulated",
-      TRUE                                ~ "Not Significant"
-    )
-  )
-
-res_df$sig <- factor(res_df$sig, levels = c("Upregulated", "Not Significant", "Downregulated"))
-ggplot(res_df, aes(x = log2FoldChange, y = log10_padj, color = sig)) +
-  geom_point(alpha = 0.7) +
-  scale_color_manual(values = c("Upregulated" = "blue", 
-                                "Downregulated" = "firebrick", 
-                                "Not Significant" = "gray70")) +
-  geom_vline(xintercept = c(-0.5, 0.5), linetype = "dashed", color = "black") +
-  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
-  theme_minimal() + theme(panel.grid = element_blank()) +
-  labs(
-    title = "Volcano Plot - Cluster 6",
-    x = "Log2 Fold Change",
-    y = "-Log10 Adjusted p-value",
-    color = "Regulation") +
-  geom_text_repel(data = unique(rbind(
-    head(res_df[res_df$sig == "Upregulated", ][order(-res_df$log2FoldChange[res_df$sig == "Upregulated"]), ], 8),
-    head(res_df[res_df$sig == "Downregulated", ][order(res_df$log2FoldChange[res_df$sig == "Downregulated"]), ], 8),
-    head(res_df[order(res_df$padj), ], 10))),
-    aes(x = log2FoldChange, y = log10_padj, label = genes),
-    box.padding = 0.7,
-    show.legend = FALSE,
-    max.overlaps = Inf,
-    force = 2,
-    color = "black")
-```
-
-Volcano plot for cluster 9
-
-```{r}
-res_df <- results_list[["g9"]] %>%
-  filter(!is.na(padj)) %>%
-  mutate(
-    log10_padj = -log10(padj),
-    sig = case_when(
-      padj < 0.05 & log2FoldChange > 0.5  ~ "Upregulated",
-      padj < 0.05 & log2FoldChange < -0.5 ~ "Downregulated",
-      TRUE                                ~ "Not Significant"
-    )
-  )
-
-res_df$sig <- factor(res_df$sig, levels = c("Upregulated", "Not Significant", "Downregulated"))
-ggplot(res_df, aes(x = log2FoldChange, y = log10_padj, color = sig)) +
-  geom_point(alpha = 0.7) +
-  scale_color_manual(values = c("Upregulated" = "blue", 
-                                "Downregulated" = "firebrick", 
-                                "Not Significant" = "gray70")) +
-  geom_vline(xintercept = c(-0.5, 0.5), linetype = "dashed", color = "black") +
-  geom_hline(yintercept = -log10(0.05), linetype = "dashed", color = "black") +
-  theme_minimal() + theme(panel.grid = element_blank()) +
-  labs(
-    title = "Volcano Plot - Cluster 9",
-    x = "Log2 Fold Change",
-    y = "-Log10 Adjusted p-value",
-    color = "Regulation") +
-  geom_text_repel(data = unique(rbind(
-    head(res_df[res_df$sig == "Upregulated", ][order(-res_df$log2FoldChange[res_df$sig == "Upregulated"]), ], 8),
-    head(res_df[res_df$sig == "Downregulated", ][order(res_df$log2FoldChange[res_df$sig == "Downregulated"]), ], 8),
-    head(res_df[order(res_df$padj), ], 9))),
-    aes(x = log2FoldChange, y = log10_padj, label = genes),
-    box.padding = 0.5,
-    show.legend = FALSE,
-    max.overlaps = Inf,
-    color = "black")
-```
-
 Volcano plot for cluster 4
 
 ```{r}
@@ -1317,3 +1255,5 @@ ggplot(res_df, aes(x = log2FoldChange, y = log10_padj, color = sig)) +
     max.overlaps = Inf,
     color = "black")
 ```
+
+

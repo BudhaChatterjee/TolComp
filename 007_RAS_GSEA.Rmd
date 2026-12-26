@@ -1,0 +1,221 @@
+This markdown compares the clusters naive vs Tfh chr, naive vs T_polyfun.
+Then it runs the GSEA on the fold changes.
+
+Load packages.
+```{r warning=FALSE}
+library(Seurat)
+library(DESeq2)
+library(fgsea)
+library(ggpubr) 
+library(openxlsx)
+library(BiocParallel)
+```
+
+Load data.
+```{r}
+Tcell_data <- readRDS('data/Tcell.data.rds')
+Tcell_data@assays$RNA <- NormalizeData(Tcell_data@assays$RNA)
+```
+
+
+
+Assign time data and get separate objects for different time points.
+```{r}
+metadata <- read.xlsx("data/metadata.xlsx")
+
+Idents(Tcell_data) <- "location"
+vTcell_data <- subset(Tcell_data, location == "vivo")
+Idents(vTcell_data) <- "seurat_clusters"
+
+timepoint <- c()
+for (i in vTcell_data@meta.data$sampleBC) {
+timepoint <- c(timepoint, metadata$timepoint[which(metadata$hash == i)]) 
+}
+vTcell_data$timepoint <- timepoint
+vTcell_data$timepoint_treatment <- paste(vTcell_data$duration, vTcell_data$timepoint, sep = "_") 
+
+chronic <- subset(vTcell_data, subset = duration != "acute")
+acute <- subset(vTcell_data, subset = duration != "chronic")
+
+c6 <- subset(chronic, subset = timepoint != "D15")
+c15 <- subset(chronic, subset = timepoint != "D6")
+a6 <- subset(acute, subset = timepoint != "D15")
+a15 <- subset(acute, subset = timepoint != "D6")
+```
+
+A function for generating GSEA figure and calculations.
+```{r}
+GSEA_wrap <- function(input_ranks, GSparam, C1, lim, SCT_genes) { # C1 is geneset, lim is plot limits
+
+input_ranks <- input_ranks[which(rownames(input_ranks) %in% SCT_genes),]
+
+remove <- c()
+for (j in 1:dim(input_ranks)[1]) {
+  if ((input_ranks$pct.1[j] < 0.05) & (input_ranks$pct.2[j] < 0.05)) {
+    remove <- c(remove, j)
+  }
+}
+input_ranks <- input_ranks[-remove,]
+#input_ranks <- input_ranks[-which(is.na(input_ranks$avg_log2FC)),]#remove NA
+input_ranks <- input_ranks[order(input_ranks$avg_log2FC, decreasing = TRUE),]
+i_ranks<-as.numeric(input_ranks$avg_log2FC) # DEseq Fold change (check for FC ties to be sure)
+names(i_ranks)<- rownames(input_ranks) # corresponding gene names
+
+#remove the duplicated gene names
+i_ranks <- i_ranks[!duplicated(names(i_ranks))]
+
+#Execute GSEA
+pathways<-list(target_list=as.character(C1$gene))
+i_gsea_target<-fgsea(pathways, i_ranks, nperm <-10000, minSize = 1, maxSize = Inf,
+                                gseaParam = GSparam, BPPARAM = SerialParam()) # get the Escore, norm Escore, p-value out form the output
+
+# make GSEA plot
+fig<-plotEnrichment(as.character(C1$gene), i_ranks, gseaParam = GSparam)
+
+fig$layers[[1]][["aes_params"]][["colour"]]<-"black"
+fig$layers[[1]][["aes_params"]][["size"]]<-1.5
+fig$layers[[5]][["aes_params"]][["colour"]]<-"black"
+fig$layers[[4]][["aes_params"]][["colour"]]<-"black"
+fig$layers[[2]][["aes_params"]][["colour"]]<-"black"
+fig$layers[[3]][["aes_params"]][["colour"]]<-"black"
+fig$layers[[5]][["aes_params"]][["size"]]<-1
+fig$layers[[4]][["aes_params"]][["size"]]<-.3
+fig$layers[[2]][["aes_params"]][["size"]]<-1
+fig$layers[[3]][["aes_params"]][["size"]]<-0
+
+# make the plot of the ranks and plot together
+df1<-data.frame("serial"<-1:length(i_ranks),i_ranks)
+colnames(df1)[1] <- "rank"
+
+fig1<-ggplot(data=df1, aes(rank, i_ranks)) +
+  geom_bar(stat="identity",colour="black",fill="black") +
+  scale_fill_manual(values=c("#000004"))+
+  theme_bw(base_rect_size = 2) +
+  ylim(-lim,lim)
+ 
+fig2 <- ggarrange(fig,fig1,ncol=1,nrow=2) 
+
+gsea_return <- list(i_gsea_target, fig2)
+
+return(gsea_return)
+}
+```
+
+Get condition-cluster metadata in the seurat object.
+Generated aggregated object.
+```{r}
+Tcell_data@meta.data$condition_cluster <- paste(Tcell_data$duration, Tcell_data$seurat_clusters, sep = "_")
+
+vTcell_data@meta.data$condition_cluster <- paste(vTcell_data$duration, vTcell_data$seurat_clusters, sep = "_")
+
+acute@meta.data$condition_cluster <- paste(acute$duration, acute$seurat_clusters, sep = "_")
+chronic@meta.data$condition_cluster <- paste(chronic$duration, chronic$seurat_clusters, sep = "_")
+
+c6@meta.data$condition_cluster <- paste(c6$duration, c6$seurat_clusters, sep = "_")
+c15@meta.data$condition_cluster <- paste(c15$duration, c15$seurat_clusters, sep = "_")
+a6@meta.data$condition_cluster <- paste(a6$duration, a6$seurat_clusters, sep = "_")
+a15@meta.data$condition_cluster <- paste(a15$duration, a15$seurat_clusters, sep = "_")
+```
+
+Carry out the fold change calculation. 
+GSEA of naive vs T_polyfun. 
+Whole data. only chr layer, D6 chr, D15 Chr.
+```{r}
+SCT_genes <- Tcell_data@assays$SCT@data@Dimnames[[1]]
+
+up_set2 <- read.xlsx("data/RAS_genes.xlsx", sheet = "RAS_up")
+
+# naive vs Tfh chr, whole data
+Idents(Tcell_data) <- "condition_cluster"
+DefaultAssay(Tcell_data) <- "RNA"
+
+#naive vs T_polyfun, whole data
+ident1 = "naïve_7" # control
+ident2 = "chronic_4" 
+
+Chr4_FC_Seurat <- FoldChange(Tcell_data, ident.1 = ident2, ident.2 = ident1)
+#Chr4_FC_Seurat <- Chr4_FC_Seurat[order(Chr4_FC_Seurat$avg_log2FC, decreasing = TRUE), ]
+
+Chr4_FC_gsea <- GSEA_wrap(input_ranks <- Chr4_FC_Seurat, GSparam <- 0.75, up_set2, lim <- 1, SCT_genes)
+```
+GSEA of naive vs Tfh chr. only vivo data.
+
+```{r}
+SCT_genes <- vTcell_data@assays$SCT@data@Dimnames[[1]]
+
+up_set2 <- read.xlsx("data/RAS_genes.xlsx", sheet = "RAS_up")
+
+# naive vs Tfh chr, whole data
+Idents(vTcell_data) <- "condition_cluster"
+DefaultAssay(vTcell_data) <- "RNA"
+
+#naive vs T_polyfun, whole data
+ident1 = "naïve_7" # control
+ident2 = "chronic_4" 
+
+Chr4_FC_Seurat <- FoldChange(vTcell_data, ident.1 = ident2, ident.2 = ident1)
+#Chr4_FC_Seurat <- Chr4_FC_Seurat[order(Chr4_FC_Seurat$avg_log2FC, decreasing = TRUE), ]
+
+Chr4_FC_gsea <- GSEA_wrap(input_ranks <- Chr4_FC_Seurat, GSparam <- 0.75, up_set2, lim <- 1, SCT_genes)
+```
+GSEA of naive vs Tfh chr. only chronic data.
+
+```{r}
+SCT_genes <- chronic@assays$SCT@data@Dimnames[[1]]
+
+up_set2 <- read.xlsx("data/RAS_genes.xlsx", sheet = "RAS_up")
+
+# naive vs Tfh chr, whole data
+Idents(chronic) <- "condition_cluster"
+DefaultAssay(chronic) <- "RNA"
+
+#naive vs T_polyfun, whole data
+ident1 = "naïve_7" # control
+ident2 = "chronic_4" 
+
+Chr4_FC_Seurat <- FoldChange(chronic, ident.1 = ident2, ident.2 = ident1)
+#Chr4_FC_Seurat <- Chr4_FC_Seurat[order(Chr4_FC_Seurat$avg_log2FC, decreasing = TRUE), ]
+
+Chr4_FC_gsea <- GSEA_wrap(input_ranks <- Chr4_FC_Seurat, GSparam <- 0.75, up_set2, lim <- 1, SCT_genes)
+```
+GSEA of naive vs T_polyfun Day 6 chronic
+
+```{r}
+SCT_genes <- c6@assays$SCT@data@Dimnames[[1]]
+
+up_set2 <- read.xlsx("data/RAS_genes.xlsx", sheet = "RAS_up")
+
+# naive vs Tfh chr, whole data
+Idents(c6) <- "condition_cluster"
+DefaultAssay(c6) <- "RNA"
+
+#naive vs T_polyfun, whole data
+ident1 = "naïve_7" # control
+ident2 = "chronic_4" 
+
+Chr4_FC_Seurat <- FoldChange(c6, ident.1 = ident2, ident.2 = ident1)
+#Chr4_FC_Seurat <- Chr4_FC_Seurat[order(Chr4_FC_Seurat$avg_log2FC, decreasing = TRUE), ]
+
+Chr4_FC_gsea <- GSEA_wrap(input_ranks <- Chr4_FC_Seurat, GSparam <- 0.75, up_set2, lim <- 1, SCT_genes)
+```
+
+GSEA of naive vs T_polyfun Day 15 chronic
+
+```{r}
+SCT_genes <- c15@assays$SCT@data@Dimnames[[1]]
+
+up_set2 <- read.xlsx("data/RAS_genes.xlsx", sheet = "RAS_up")
+
+# naive vs Tfh chr, whole data
+Idents(c15) <- "condition_cluster"
+DefaultAssay(c15) <- "RNA"
+
+#naive vs T_polyfun, whole data
+ident1 = "naïve_7" # control
+ident2 = "chronic_4" 
+
+Chr4_FC_Seurat <- FoldChange(c15, ident.1 = ident2, ident.2 = ident1)
+#Chr4_FC_Seurat <- Chr4_FC_Seurat[order(Chr4_FC_Seurat$avg_log2FC, decreasing = TRUE), ]
+
+Chr4_FC_gsea <- GSEA_wrap(input_ranks <- Chr4_FC_Seurat, GSparam <- 0.75, up_set2, lim <- 1, SCT_genes)
+```
